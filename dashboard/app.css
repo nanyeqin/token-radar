@@ -240,6 +240,29 @@ dialog.detail::backdrop { background: rgba(2, 6, 12, 0.7); backdrop-filter: blur
 .footer { margin-top: 22px; color: var(--faint); font-size: 12.5px; }
 .footer a { color: var(--muted); }
 
+/* compare tray + verdicts + validation */
+.cmp-btn {
+  font: inherit; font-size: 11.5px; font-weight: 650; cursor: pointer;
+  background: transparent; color: var(--faint);
+  border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; margin-top: 5px;
+}
+.cmp-btn:hover { color: var(--accent); border-color: var(--accent-dim); }
+.cmp-btn[aria-pressed="true"] { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
+.worth { color: var(--pos); }
+.marginal { color: var(--gold); }
+.skip { color: var(--faint); }
+.compare { margin-top: 18px; padding: 20px 22px; }
+.compare-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.compare-head h2 { margin: 0; font-size: 18px; letter-spacing: -0.01em; }
+.compare .sub { color: var(--muted); margin: 6px 0 14px; }
+.compare-table th, .compare-table td { padding: 8px 10px; border-bottom: 1px solid var(--line-soft); text-align: left; font-size: 13.5px; }
+.compare-table td.num, .compare-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.validation { margin-top: 18px; padding: 20px 22px; }
+.validation h2 { margin: 0 0 8px; font-size: 18px; letter-spacing: -0.01em; }
+.validation h3 { margin: 16px 0 6px; font-size: 14px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+.validation .sub { color: var(--muted); margin: 0 0 12px; }
+.validation .equation { margin-bottom: 4px; }
+
 @media (max-width: 720px) {
   body { font-size: 14px; }
   .shell { padding: 0 14px 48px; }

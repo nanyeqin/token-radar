@@ -79,8 +79,24 @@ export const MODEL: ModelConstants = {
   min_live_for_category: 3,
 };
 
+/** The farm economics' assumptions, as the dashboard states them. */
+export const FARM: FarmAssumptions = {
+  airdrop_allocation: 0.1,
+  median_deposit_usd: 2500,
+  gas_first_usd: 3,
+  gas_setup_small_usd: 4,
+  gas_setup_large_usd: 8,
+  gas_weekly_usd: 0.5,
+  opportunity_apy: 0.05,
+  worth_it_usd_per_hour: 15,
+  marginal_usd_per_hour: 3,
+};
+
+/** How many bootstrap resamples the rank ranges rest on. */
+export const BOOTSTRAP_REPS = 200;
+
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'radar-2';
+export const MODEL_VERSION = 'radar-3';
 
 /** How many pre-token protocols below the watchlist floor the early radar carries, by TVL. */
 export const EARLY_ROWS = 160;
@@ -120,7 +136,22 @@ export interface BoardRow {
     age_days: number | null;
   };
   farm_steps: string[];
+  /** The model's launch odds: the chance this protocol launches a token, from the odds model. */
+  launch_odds: number;
+  /** Implied value times launch odds: the expected launch value, chance-weighted. */
+  expected_value_usd: number;
+  /** Bootstrap rank range: the 5th and 95th percentile of this row's rank across resamples. */
+  rank_lo: number;
+  rank_hi: number;
+  /** Farm economics: net dollars per hour of farming, and the verdict. */
+  farm_net_usd_per_hour: number;
+  farm_verdict: 'worth it' | 'marginal' | 'skip';
+  farm_expected_gross_usd: number;
+  farm_hours: number;
 }
+
+/** A farm verdict: worth the time, marginal, or not worth it. */
+export type FarmVerdict = 'worth it' | 'marginal' | 'skip';
 
 /** The dashboard's compact view of one row, with farm plans generated in the page. */
 export interface RadarRow {
@@ -139,6 +170,47 @@ export interface RadarRow {
   growth_multiplier: number;
   maturity_multiplier: number;
   chain_multiplier: number;
+  launch_odds: number;
+  expected_value_usd: number;
+  rank_lo: number;
+  rank_hi: number;
+  farm_net_usd_per_hour: number;
+  farm_verdict: FarmVerdict;
+  farm_expected_gross_usd: number;
+  farm_hours: number;
+}
+
+/** The launch-odds model's validation, from the snapshot itself. */
+export interface Validation {
+  /** The share of snapshot protocols that already have a token. */
+  base_rate: number;
+  n_live: number;
+  n_pre: number;
+  /** Held-out AUC, one per fold: each fold's model is trained on the other fold only. */
+  auc_fold_a: number;
+  auc_fold_b: number;
+  /** The final model's mean predicted odds over all protocols: it equals the base rate by construction. */
+  mean_predicted_odds: number;
+  /** Bootstrap resamples behind the rank ranges. */
+  bootstrap_reps: number;
+}
+
+/** The farm economics' stated assumptions: every number the economics add rests on these. */
+export interface FarmAssumptions {
+  /** The share of implied value the model assumes an airdrop distributes. */
+  airdrop_allocation: number;
+  /** The median deposit per farming wallet, used to count qualifying wallets. */
+  median_deposit_usd: number;
+  /** Gas for the first transaction, the setup, and one weekly action, in dollars. */
+  gas_first_usd: number;
+  gas_setup_small_usd: number;
+  gas_setup_large_usd: number;
+  gas_weekly_usd: number;
+  /** The annual return the locked capital is assumed to forgo. */
+  opportunity_apy: number;
+  /** Net dollars per hour at or above which farming is worth it, and below which it is marginal. */
+  worth_it_usd_per_hour: number;
+  marginal_usd_per_hour: number;
 }
 
 /** A live-token protocol: it already trades, so the board shows the market's own value, not a model's. */
@@ -176,6 +248,9 @@ export interface RadarData {
   comparables: Record<string, Comparable[]>;
   rows: RadarRow[];
   live: LiveRow[];
+  /** The launch-odds model's validation, and the farm economics' assumptions. */
+  validation: Validation;
+  farm: FarmAssumptions;
 }
 
 /** Why the snapshot is not one this model can score. */
@@ -353,6 +428,15 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
       age_days: s.age,
     },
     farm_steps: farmSteps(s.p, s.age).map(stepText),
+    // Filled in by buildRadar, which fits the odds model and runs the bootstrap over the whole board.
+    launch_odds: 0,
+    expected_value_usd: s.implied,
+    rank_lo: i + 1,
+    rank_hi: i + 1,
+    farm_net_usd_per_hour: 0,
+    farm_verdict: 'skip',
+    farm_expected_gross_usd: 0,
+    farm_hours: 0,
   }));
 }
 
@@ -372,10 +456,10 @@ function chainOf(p: SnapshotProtocol): string {
 }
 
 /** How much capital one farm position needs, from the protocol's own TVL. */
-function capitalFor(p: SnapshotProtocol): number {
-  if (p.tvl_usd >= 5_000_000_000) return 250;
-  if (p.tvl_usd >= 1_000_000_000) return 150;
-  if (p.tvl_usd >= 100_000_000) return 100;
+function capitalFor(tvlUsd: number): number {
+  if (tvlUsd >= 5_000_000_000) return 250;
+  if (tvlUsd >= 1_000_000_000) return 150;
+  if (tvlUsd >= 100_000_000) return 100;
   return 50;
 }
 
@@ -411,7 +495,7 @@ function actionFor(p: SnapshotProtocol, capital: number, chain: string): string 
  */
 export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
   const chain = chainOf(p);
-  const capital = capitalFor(p);
+  const capital = capitalFor(p.tvl_usd);
   const hold = holdDaysFor(age);
   const action = actionFor(p, capital, chain);
   return [
@@ -465,6 +549,341 @@ export function liveRows(snapshot: Snapshot): LiveRow[] {
     }));
 }
 
+// ---------------------------------------------------------------------------
+// Launch odds (radar-3): a logistic model of "does this protocol have a token?"
+//
+// The snapshot is one point in time, so the only launch outcome it records is the
+// cross-section itself: 416 protocols already have a token, 342 do not. The odds
+// model learns which snapshot figures separate the two groups: log TVL, seven-day
+// growth, age, chain count and category multiple, plus their curves, one-hot flags for
+// the eight largest categories, each category's launch rate, and log TVL times age.
+// It scores every pre-token protocol by how much it looks like the protocols that
+// already launched. That is a peer comparison, not a promise that a token comes: a
+// pre-token protocol's odds are the chance a protocol with its figures has a token,
+// read as the chance it launches one.
+//
+// The intercept is not penalised, so at the optimum the model's mean prediction
+// equals the base rate (the share of protocols with a token) by construction.
+// Validation is two-fold: each fold's model is trained on the other fold only, and
+// the AUC is measured on the fold it never saw. The final model is trained on all
+// 758 protocols. Every step is deterministic: the fold is a hash of the slug, and
+// the fit is plain gradient descent with fixed settings.
+// ---------------------------------------------------------------------------
+
+/** A deterministic 32-bit hash of a slug, for the validation folds. */
+function foldOf(slug: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < slug.length; i++) {
+    h ^= slug.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) % 2;
+}
+
+/** A seeded generator, so the bootstrap repeats exactly. */
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** The odds model's features, from a protocol's own figures. Eighteen of them: the five plain
+ * figures, three curves (log TVL squared, age squared, log age), one-hot flags for the eight
+ * largest categories, the category's launch rate (the share of its protocols that already have
+ * a token), and log TVL times age. The launch rate and the one-hots are what lift the model:
+ * some categories almost always have a token and some almost never do, and the model should
+ * know that from the snapshot instead of guessing it from the multiple alone. */
+function oddsFeaturesFrom(
+  tvlUsd: number,
+  growth: number | null,
+  ageDaysValue: number | null,
+  chainCount: number,
+  catMult: number,
+  category: string,
+  topCats: string[],
+  launchRates: Map<string, number>,
+): number[] {
+  const ageYears = ageDaysValue === null ? 1 : ageDaysValue / 365;
+  const ay = Math.min(Math.max(ageYears, 0), 10);
+  const lt = Math.log10(Math.max(tvlUsd, 1));
+  const feats = [
+    lt,
+    Math.min(Math.max(finite(growth, 0), -60), 120) / 100,
+    ay,
+    Math.min(chainCount, 6),
+    catMult,
+    lt * lt,
+    ay * ay,
+    Math.log(ay + 1),
+  ];
+  for (const c of topCats) feats.push(category === c ? 1 : 0);
+  feats.push(launchRates.get(category) ?? 0.5);
+  feats.push(lt * ay);
+  return feats;
+}
+
+/** The eight largest categories by protocol count, and each category's launch rate. */
+function oddsCategories(snapshot: Snapshot): { topCats: string[]; launchRates: Map<string, number> } {
+  const counts = new Map<string, { n: number; live: number }>();
+  for (const p of snapshot.protocols) {
+    const key = p.category ?? 'Other';
+    const c = counts.get(key);
+    if (c === undefined) counts.set(key, { n: 1, live: isPreToken(p) ? 0 : 1 });
+    else {
+      c.n += 1;
+      if (!isPreToken(p)) c.live += 1;
+    }
+  }
+  const topCats = [...counts.entries()]
+    .sort((a, b) => b[1].n - a[1].n || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+    .slice(0, 8)
+    .map(([c]) => c);
+  const launchRates = new Map<string, number>();
+  for (const [c, v] of counts) launchRates.set(c, v.live / v.n);
+  return { topCats, launchRates };
+}
+
+/** A logistic model: the feature standardisation and the fitted weights. */
+export interface OddsModel {
+  mean: number[];
+  std: number[];
+  weights: number[];
+  bias: number;
+}
+
+function sigmoid(z: number): number {
+  const c = Math.max(-30, Math.min(30, z));
+  return 1 / (1 + Math.exp(-c));
+}
+
+/** Fit a logistic model by gradient descent. The bias is unpenalised. */
+function fitLogistic(xs: number[][], ys: number[]): OddsModel {
+  const d = xs[0]!.length;
+  const mean = new Array<number>(d).fill(0);
+  const std = new Array<number>(d).fill(0);
+  for (const x of xs) for (let j = 0; j < d; j++) mean[j]! += x[j]!;
+  for (let j = 0; j < d; j++) mean[j]! /= xs.length;
+  for (const x of xs) for (let j = 0; j < d; j++) std[j]! += (x[j]! - mean[j]!) ** 2;
+  for (let j = 0; j < d; j++) std[j]! = Math.sqrt(std[j]! / xs.length) || 1;
+  const zs = xs.map((x) => x.map((v, j) => (v - mean[j]!) / std[j]!));
+  const w = new Array<number>(d).fill(0);
+  let b = 0;
+  const lr = 0.2;
+  const l2 = 0.01;
+  for (let it = 0; it < 2500; it++) {
+    const gw = new Array<number>(d).fill(0);
+    let gb = 0;
+    for (let i = 0; i < zs.length; i++) {
+      const z = zs[i]!;
+      let s = b;
+      for (let j = 0; j < d; j++) s += w[j]! * z[j]!;
+      const err = sigmoid(s) - ys[i]!;
+      for (let j = 0; j < d; j++) gw[j]! += err * z[j]!;
+      gb += err;
+    }
+    for (let j = 0; j < d; j++) w[j]! -= lr * (gw[j]! / zs.length + l2 * w[j]!);
+    b -= lr * (gb / zs.length);
+  }
+  return { mean, std, weights: w, bias: b };
+}
+
+/** The model's predicted chance a protocol with these features has a token. */
+function predictOdds(model: OddsModel, x: number[]): number {
+  let s = model.bias;
+  for (let j = 0; j < x.length; j++) s += model.weights[j]! * ((x[j]! - model.mean[j]!) / model.std[j]!);
+  return sigmoid(s);
+}
+
+/** The rank-sum AUC of scores against binary labels, with ties averaged. */
+function auc(scores: number[], labels: number[]): number {
+  const n = scores.length;
+  const idx = scores.map((_, i) => i).sort((a, b) => scores[a]! - scores[b]!);
+  const ranks = new Array<number>(n);
+  let i = 0;
+  while (i < n) {
+    let j = i;
+    while (j + 1 < n && scores[idx[j + 1]!] === scores[idx[i]!]) j++;
+    const avg = (i + j) / 2 + 1;
+    for (let k = i; k <= j; k++) ranks[idx[k]!] = avg;
+    i = j + 1;
+  }
+  let sumPos = 0;
+  let nPos = 0;
+  let nNeg = 0;
+  for (let k = 0; k < n; k++) {
+    if (labels[k] === 1) {
+      sumPos += ranks[k]!;
+      nPos++;
+    } else {
+      nNeg++;
+    }
+  }
+  if (nPos === 0 || nNeg === 0) return NaN;
+  return (sumPos - (nPos * (nPos + 1)) / 2) / (nPos * nNeg);
+}
+
+/** The odds fit: the final model on all protocols, its category tables, and its two-fold held-out validation. */
+export interface OddsFit {
+  model: OddsModel;
+  topCats: string[];
+  launchRates: Map<string, number>;
+  validation: Validation;
+}
+
+export function validateOdds(snapshot: Snapshot, market: MarketMultiples, model: ModelConstants = MODEL): OddsFit {
+  const live = snapshot.protocols.filter((p) => !isPreToken(p));
+  const pre = snapshot.protocols.filter((p) => isPreToken(p));
+  const baseRate = live.length / snapshot.protocols.length;
+  const { topCats, launchRates } = oddsCategories(snapshot);
+  const feats = snapshot.protocols.map((p) => ({
+    slug: p.slug,
+    x: oddsFeaturesFrom(
+      p.tvl_usd,
+      p.change_7d,
+      ageDays(snapshot.as_of, p.listed_at),
+      p.chains.length,
+      categoryMultiple(p, market, model),
+      p.category ?? 'Other',
+      topCats,
+      launchRates,
+    ),
+    y: isPreToken(p) ? 0 : 1,
+  }));
+  const foldA = feats.filter((f) => foldOf(f.slug) === 0);
+  const foldB = feats.filter((f) => foldOf(f.slug) === 1);
+  const modelOnB = fitLogistic(foldB.map((f) => f.x), foldB.map((f) => f.y));
+  const aucA = auc(foldA.map((f) => predictOdds(modelOnB, f.x)), foldA.map((f) => f.y));
+  const modelOnA = fitLogistic(foldA.map((f) => f.x), foldA.map((f) => f.y));
+  const aucB = auc(foldB.map((f) => predictOdds(modelOnA, f.x)), foldB.map((f) => f.y));
+  const finalModel = fitLogistic(feats.map((f) => f.x), feats.map((f) => f.y));
+  const meanPred = feats.reduce((s, f) => s + predictOdds(finalModel, f.x), 0) / feats.length;
+  return {
+    model: finalModel,
+    topCats,
+    launchRates,
+    validation: {
+      base_rate: round4(baseRate),
+      n_live: live.length,
+      n_pre: pre.length,
+      auc_fold_a: round4(aucA),
+      auc_fold_b: round4(aucB),
+      mean_predicted_odds: round4(meanPred),
+      bootstrap_reps: BOOTSTRAP_REPS,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Bootstrap rank ranges: the category multiple is the model's one estimated
+// parameter, grounded in the live-token protocols. Resample those protocols with
+// replacement, recompute the multiples, re-rank the board, and take the 5th and
+// 95th percentile of each row's rank. A narrow range means the ranking does not
+// hinge on which live protocols happen to be in the sample.
+// ---------------------------------------------------------------------------
+
+/** The category multiples from one resampled live set. */
+function multiplesFromLive(live: SnapshotProtocol[], model: ModelConstants, global: number): Map<string, number> {
+  const byCat = new Map<string, number[]>();
+  for (const p of live) {
+    if (p.mcap_usd === null || p.tvl_usd <= 0) continue;
+    const key = p.category ?? 'Other';
+    const list = byCat.get(key);
+    if (list === undefined) byCat.set(key, [p.mcap_usd / p.tvl_usd]);
+    else list.push(p.mcap_usd / p.tvl_usd);
+  }
+  const out = new Map<string, number>();
+  for (const [cat, ratios] of byCat) {
+    const sorted = ratios.sort((a, b) => a - b);
+    const catMedian = sorted.length >= model.min_live_for_category ? median(sorted) : global;
+    const blended = model.category_blend * catMedian + (1 - model.category_blend) * global;
+    out.set(cat, Math.min(model.multiple_cap, Math.max(model.multiple_floor, blended)));
+  }
+  return out;
+}
+
+export function bootstrapRanks(
+  snapshot: Snapshot,
+  board: BoardRow[],
+  market: MarketMultiples,
+  model: ModelConstants = MODEL,
+  reps: number = BOOTSTRAP_REPS,
+): Map<string, [number, number]> {
+  const live = snapshot.protocols.filter((p) => !isPreToken(p) && p.mcap_usd !== null && p.tvl_usd > 0);
+  const rng = mulberry32(20261114);
+  const ranks = new Map<string, number[]>();
+  for (const r of board) ranks.set(r.slug, []);
+  for (let rep = 0; rep < reps; rep++) {
+    const sample: SnapshotProtocol[] = [];
+    for (let i = 0; i < live.length; i++) sample.push(live[Math.floor(rng() * live.length)]!);
+    const mults = multiplesFromLive(sample, model, market.global);
+    const scored = board.map((r) => {
+      const catMult = mults.get(r.category ?? 'Other') ?? Math.min(model.multiple_cap, Math.max(model.multiple_floor, market.global));
+      const implied = Math.max(1, Math.round(r.tvl_usd * catMult * r.model.growth_multiplier * r.model.maturity_multiplier * r.model.chain_multiplier));
+      return { slug: r.slug, implied };
+    });
+    scored.sort((a, b) => b.implied - a.implied || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
+    scored.forEach((s, i) => ranks.get(s.slug)!.push(i + 1));
+  }
+  const out = new Map<string, [number, number]>();
+  for (const [slug, list] of ranks) {
+    const sorted = list.sort((a, b) => a - b);
+    const lo = sorted[Math.floor(0.05 * (sorted.length - 1))]!;
+    const hi = sorted[Math.ceil(0.95 * (sorted.length - 1))]!;
+    out.set(slug, [lo, hi]);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Farm economics: what one farm position is worth per hour of the farmer's time.
+//
+// Expected gross = implied value x airdrop allocation x launch odds, divided by
+// the qualifying wallets the model counts (TVL / median deposit, at least 100).
+// That is the pro-rata share of the airdrop pool one wallet would take. Costs are
+// the gas of the farm plan plus the return the locked capital forgoes at 5% a year.
+// Net per hour is the expected gross minus those costs, divided by the plan's hours
+// (wallet setup, position setup, one weekly action, the claim). The verdict is
+// worth it at $15 an hour or more, marginal at $3–15, and skip below $3. The
+// allocation, the median deposit, the gas and the return are stated assumptions,
+// not snapshot facts: they are what makes the economics comparable across rows.
+// ---------------------------------------------------------------------------
+
+/** One row's farm economics. */
+export interface FarmEconomics {
+  expected_gross_usd: number;
+  cost_usd: number;
+  hours: number;
+  net_usd_per_hour: number;
+  verdict: FarmVerdict;
+}
+
+export function farmEconomics(row: BoardRow, farm: FarmAssumptions = FARM): FarmEconomics {
+  const capital = capitalFor(row.tvl_usd);
+  const hold = holdDaysFor(row.age_days);
+  const weeks = Math.ceil(hold / 7);
+  const hours = (5 + 15 + 10 * weeks + 10) / 60;
+  const gas = farm.gas_first_usd + (capital >= 150 ? farm.gas_setup_large_usd : farm.gas_setup_small_usd) + farm.gas_weekly_usd * weeks;
+  const opp = capital * farm.opportunity_apy * (hold / 365);
+  const cost = gas + opp;
+  const wallets = Math.max(100, row.tvl_usd / farm.median_deposit_usd);
+  const gross = (row.expected_value_usd * farm.airdrop_allocation) / wallets;
+  const net = gross - cost;
+  const perHour = net / hours;
+  const verdict: FarmVerdict = perHour >= farm.worth_it_usd_per_hour ? 'worth it' : perHour >= farm.marginal_usd_per_hour ? 'marginal' : 'skip';
+  return {
+    expected_gross_usd: Math.round(gross * 100) / 100,
+    cost_usd: Math.round(cost * 100) / 100,
+    hours: Math.round(hours * 100) / 100,
+    net_usd_per_hour: Math.round(perHour * 100) / 100,
+    verdict,
+  };
+}
+
 /** A board row's compact form for data.js, with the farm plan generated in the page. */
 export function radarRow(row: BoardRow): RadarRow {
   return {
@@ -483,6 +902,14 @@ export function radarRow(row: BoardRow): RadarRow {
     growth_multiplier: row.model.growth_multiplier,
     maturity_multiplier: row.model.maturity_multiplier,
     chain_multiplier: row.model.chain_multiplier,
+    launch_odds: row.launch_odds,
+    expected_value_usd: row.expected_value_usd,
+    rank_lo: row.rank_lo,
+    rank_hi: row.rank_hi,
+    farm_net_usd_per_hour: row.farm_net_usd_per_hour,
+    farm_verdict: row.farm_verdict,
+    farm_expected_gross_usd: row.farm_expected_gross_usd,
+    farm_hours: row.farm_hours,
   };
 }
 
@@ -491,6 +918,32 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
   const market = marketMultiples(snapshot, model);
   const board = buildBoard(snapshot, model);
   const live = liveRows(snapshot);
+  const { model: oddsModel, topCats, launchRates, validation } = validateOdds(snapshot, market, model);
+  const rankRanges = bootstrapRanks(snapshot, board, market, model);
+  for (const row of board) {
+    const x = oddsFeaturesFrom(
+      row.tvl_usd,
+      row.change_7d,
+      row.age_days,
+      row.chains.length,
+      row.model.category_multiple,
+      row.category ?? 'Other',
+      topCats,
+      launchRates,
+    );
+    row.launch_odds = Math.round(predictOdds(oddsModel, x) * 1000) / 1000;
+    row.expected_value_usd = Math.round(row.implied_value_usd * row.launch_odds);
+    const range = rankRanges.get(row.slug);
+    if (range !== undefined) {
+      row.rank_lo = range[0];
+      row.rank_hi = range[1];
+    }
+    const econ = farmEconomics(row);
+    row.farm_net_usd_per_hour = econ.net_usd_per_hour;
+    row.farm_verdict = econ.verdict;
+    row.farm_expected_gross_usd = econ.expected_gross_usd;
+    row.farm_hours = econ.hours;
+  }
   const early = board.filter((r) => !snapshot.watchlist.includes(r.slug)).length;
   const categoryMultiples: Record<string, number> = {};
   for (const [k, v] of market.byCategory) categoryMultiples[k] = round4(v);
@@ -511,6 +964,8 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     comparables,
     rows: board.map(radarRow),
     live,
+    validation,
+    farm: FARM,
   };
   return { board, radar };
 }

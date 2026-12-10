@@ -18,7 +18,7 @@ Then open `out/dashboard/index.html` in a browser. The program needs Node.js 22.
 
 The snapshot holds 758 protocols DefiLlama tracks (as of 2026-11-14). The watchlist names the 40 of them that the house's rule kept: TVL at or above $50M, no token recorded (no market cap, no CoinGecko id, no symbol), and not a wrapped, staked or bridged product of a protocol whose token already trades. The board covers all 40 watchlist protocols and adds the 160 strongest pre-token protocols below the $50M floor, by TVL — 200 rows in all. The 144 live-token protocols are set aside in a Live token view, with their market caps shown as facts, never mixed into the ranking.
 
-## How implied value is computed (model radar-2)
+## How implied value is computed (model radar-3)
 
 Every row is scored by one function of the snapshot figures. No protocol name is special-cased.
 
@@ -36,14 +36,27 @@ implied = round( tvl_usd x categoryMultiple
 
 The dashboard recomputes every row from the same figures and shows whether the number matches board.json. A model sandbox on the page lets a reader move the growth weight and the multiple scale and watch the board re-rank live.
 
+## Launch odds and validation (model radar-3)
+
+Each row also carries a launch-odds estimate: the chance a protocol with its figures launches a token. It comes from a logistic model trained on the snapshot itself — 416 protocols that already have a token against 342 that do not — with eighteen features: log TVL, seven-day growth, age, chain count and category multiple, their curves, one-hot flags for the eight largest categories, each category's launch rate, and log TVL times age. The intercept is unpenalised, so the model's mean prediction equals the base rate (54.9% of protocols have a token) by construction.
+
+Validation is two-fold and held out: each fold's model is trained on the other fold only and scored on the fold it never saw. Held-out AUC is **0.779 on fold A and 0.780 on fold B** (0.5 is a coin flip, 1.0 is perfect separation). Expected value is implied value times launch odds.
+
+Each row also carries a bootstrap rank range: the 5th–95th percentile of its rank over 200 resamples of the live-token protocols the category multiples are grounded in. The top of the board barely moves; the tail is dense, so ranks there move more.
+
+## Farm economics
+
+Each row carries a net $/h figure: the expected airdrop value per hour of farming. The airdrop pool is assumed to be 10% of implied value, split among the qualifying wallets the model counts at a $2,500 median deposit. Costs are $3 for the first transaction, $4–$8 to set up, $0.50 of gas a week, plus the 5% a year the locked capital forgoes. Worth it is $15 an hour or more, marginal $3–$15, skip below $3. Those are stated assumptions, not snapshot facts: they are what makes the economics comparable across rows. Of the 200 rows, 20 are worth it, 69 marginal and 111 skip.
+
 ## The dashboard
 
 A static page, no framework and no network: `dashboard/index.html`, `dashboard/app.css`, `dashboard/app.js` read `data.js` beside them.
 
-- A leaderboard of all 200 pre-token protocols: rank, protocol, TVL, 7-day change, age, category multiple, implied value.
+- A leaderboard of all 200 pre-token protocols: rank (with bootstrap rank range), protocol, TVL, 7-day change, age, category multiple, implied value, launch odds, expected value, net $/h.
 - Search by name, category or chain; filter by category, chain and minimum TVL; sort by any column; a Live token tab.
-- A detail view for each protocol: the implied-value breakdown, the live-token comparables in its category with the multiple each one trades at, and a six-step farm plan (fresh wallet, one qualifying position, a weekly action, a 30–60 day hold, claim only from the protocol's own page).
-- A methodology section and a warning: implied value is the entry's own claim, never one make.fun makes, and "records no token" is a record, not proof.
+- A compare tray: pick up to three protocols from the board and compare them side by side.
+- A detail view for each protocol: the implied-value breakdown, launch odds and farm economics, the live-token comparables in its category with the multiple each one trades at, and a six-step farm plan (fresh wallet, one qualifying position, a weekly action, a 30–60 day hold, claim only from the protocol's own page).
+- A validation section with the held-out AUCs, the bootstrap method and the farm assumptions; a methodology section and a warning: implied value is the entry's own claim, never one make.fun makes, and "records no token" is a record, not proof.
 
 ## Files
 
