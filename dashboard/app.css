@@ -234,6 +234,8 @@ dialog.detail::backdrop { background: rgba(2, 6, 12, 0.7); backdrop-filter: blur
 }
 .steps li b { display: block; font-weight: 600; }
 .steps li .cost { color: var(--muted); font-size: 13px; display: block; margin-top: 2px; }
+.risks { margin: 0 0 10px; padding-left: 20px; }
+.risks li { margin-bottom: 4px; color: var(--warn); }
 .comp-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .comp-table th, .comp-table td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line-soft); }
 .comp-table td.num, .comp-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
@@ -271,3 +273,24 @@ dialog.detail::backdrop { background: rgba(2, 6, 12, 0.7); backdrop-filter: blur
   thead th:nth-child(5), tbody td:nth-child(5) { display: none; }
   .implied { min-width: 110px; }
 }
+
+/* spotlights, watchlist badges, my farm list, farm checklist */
+.spots { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin: 18px 0 4px; }
+.spot { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; }
+.spot h3 { margin: 0 0 2px; font-size: 14px; }
+.spot .sub { color: var(--muted); font-size: 12.5px; margin: 0 0 8px; }
+.spot ol { margin: 0; padding-left: 20px; }
+.spot ol li { margin-bottom: 5px; }
+.spot ol li button { all: unset; cursor: pointer; display: flex; justify-content: space-between; gap: 10px; width: 100%; font-size: 13.5px; }
+.spot ol li button:hover b { color: var(--accent); }
+.spot ol li button .num { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.badge-watch { font-size: 11px; font-weight: 700; color: var(--accent); border: 1px solid rgba(94, 234, 212, 0.45); background: rgba(94, 234, 212, 0.07); border-radius: 999px; padding: 1px 7px; margin-left: 6px; white-space: nowrap; }
+.flag { font-size: 11.5px; color: var(--warn); display: block; margin-top: 2px; }
+.cmp-btn.star[aria-pressed="true"] { color: var(--gold); border-color: var(--gold); background: rgba(251, 191, 36, 0.1); }
+.mylist { margin-top: 18px; padding: 20px 22px; }
+.mylist .sub { color: var(--muted); margin: 6px 0 14px; }
+.detail-section-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.detail-section-head h3 { margin: 0 0 10px; font-size: 14px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+.prog { font-size: 12.5px; color: var(--accent); font-weight: 700; white-space: nowrap; }
+.steps li input[type="checkbox"] { position: absolute; left: 13px; top: 3px; width: 16px; height: 16px; accent-color: var(--accent-dim); cursor: pointer; }
+.steps li.done b { opacity: 0.55; text-decoration: line-through; }
