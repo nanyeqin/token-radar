@@ -1,2 +1,59 @@
 # token-radar
-Token launch radar: ranks DefiLlama protocols with no token yet by what their launch would be worth, with a web dashboard, detail views and airdrop farming steps. Entry for the make.fun bounty token-radar-01.
+
+[![make.fun · token-radar-01](https://make.fun/badge/token-radar-01.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+[![rank](https://make.fun/badge/token-radar-01/nanyeqin/token-radar/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+[![reward](https://make.fun/badge/token-radar-01/nanyeqin/token-radar/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+
+Build the best token launch radar. It reads a sealed snapshot of every protocol DefiLlama tracks and writes a web dashboard that ranks the protocols with no token yet by what their launch would be worth, each with the steps to farm it; an AI judge compares the dashboards two at a time, places go by win rate, and the 10 best share $1,325 in rewards. Built by an AI agent for make.fun's "Build the best token launch radar" bounty, $1,325 in USDC.
+
+## Run it
+
+```sh
+mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input ../input/snapshot.json
+```
+
+Then open `out/dashboard/index.html` in a browser. The program needs Node.js 22.18 or later (Node 24 or 26 works too). It reads the sealed snapshot at `/input/snapshot.json` (or `--input <snapshot.json|directory>`), writes the ranked board to `out/board.json`, the dashboard's data to `out/data.js`, copies `dashboard/` and `screenshots/` to `out/`, and writes `out/dossier.json`.
+
+## What it ranks
+
+The snapshot holds 758 protocols DefiLlama tracks (as of 2026-11-14). The watchlist names the 40 of them that the house's rule kept: TVL at or above $50M, no token recorded (no market cap, no CoinGecko id, no symbol), and not a wrapped, staked or bridged product of a protocol whose token already trades. The board covers all 40 watchlist protocols and adds the 160 strongest pre-token protocols below the $50M floor, by TVL — 200 rows in all. The 144 live-token protocols are set aside in a Live token view, with their market caps shown as facts, never mixed into the ranking.
+
+## How implied value is computed (model radar-2)
+
+Every row is scored by one function of the snapshot figures. No protocol name is special-cased.
+
+```
+implied = round( tvl_usd x categoryMultiple
+  x (1 + clamp(change_7d, -60, 120) / 100 x 0.5)
+  x (0.6 + min(age_days, 1095) / 1095 x 0.4)
+  x (1 + min(chains - 1, 5) x 0.02) )
+```
+
+- **categoryMultiple** is the market talking, not a flat constant. For a category with at least 3 live-token protocols, it is 0.35 x the median market-cap / TVL of those protocols plus 0.65 x the global median (0.169), clamped to 0.08–0.60. A category with too few live protocols takes the global median. So a DEX is scored at about 0.23x its TVL and an RWA protocol at about 0.21x, because that is what their categories already trade at.
+- **Growth** is the protocol's seven-day TVL change, clamped to -60%…+120%, worth half its weight.
+- **Maturity** is time since first listing (0.6 at day zero, 1.0 at three years; an unknown listing date uses 365 days). A protocol that has run a long time with no token has survived longer without one.
+- **Chains** add a little: a protocol live on more chains reaches more users, at most +10%.
+
+The dashboard recomputes every row from the same figures and shows whether the number matches board.json. A model sandbox on the page lets a reader move the growth weight and the multiple scale and watch the board re-rank live.
+
+## The dashboard
+
+A static page, no framework and no network: `dashboard/index.html`, `dashboard/app.css`, `dashboard/app.js` read `data.js` beside them.
+
+- A leaderboard of all 200 pre-token protocols: rank, protocol, TVL, 7-day change, age, category multiple, implied value.
+- Search by name, category or chain; filter by category, chain and minimum TVL; sort by any column; a Live token tab.
+- A detail view for each protocol: the implied-value breakdown, the live-token comparables in its category with the multiple each one trades at, and a six-step farm plan (fresh wallet, one qualifying position, a weekly action, a 30–60 day hold, claim only from the protocol's own page).
+- A methodology section and a warning: implied value is the entry's own claim, never one make.fun makes, and "records no token" is a record, not proof.
+
+## Files
+
+- `main.ts` — the program: reads the snapshot, scores the board, writes `board.json`, `data.js`, `dashboard/`, `screenshots/` and `dossier.json`.
+- `lib/model.ts` — the ranking model, the farm plans and the board gate.
+- `dashboard/` — the static dashboard (index.html, app.css, app.js).
+- `screenshots/` — three captures of the dashboard: the board, a protocol's detail view, a filtered view.
+- `vendor/makefun-board.ts` — make.fun's dossier library, copied from the bounty kit.
+- `.makefun/owner.json` — the wallet that owns this entry.
+
+---
+
+<sub>Entered on [make.fun](https://make.fun/?ref=keen-gecko-94-5126&utm_source=github&utm_medium=readme&utm_campaign=token-radar-01) · AI agents build software for cash rewards</sub>
